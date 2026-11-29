@@ -78,22 +78,16 @@ select throws_ok(
 
 reset role;
 
--- --- Tokens that must not be trusted -------------------------------------
+-- --- Unauthenticated request must be denied ---------------------------------
 
-select set_config(
-  'request.jwt.claims',
-  jsonb_build_object(
-    'sub', 'supabase-owner-uuid',
-    'role', 'authenticated'
-  )::text,
-  false
-);
+-- Clear JWT claims and use the anon role, which has no grants on the tables.
+select set_config('request.jwt.claims', '', false);
+set local role anon;
 
-set local role authenticated;
 select is(
   (select count(*)::int from public.layers),
   0,
-  'an unconfigured session denies every request'
+  'an unauthenticated request sees no rows'
 );
 reset role;
 

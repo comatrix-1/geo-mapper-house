@@ -2,7 +2,7 @@ import type { Layer, MapObject } from '../types';
 
 /**
  * Pure workspace state transformations. Keeping them free of React and
- * Firebase makes them trivially unit-testable and lets new state operations
+ * making them trivially unit-testable and lets new state operations
  * be added without touching the hook that owns the state (Open/Closed).
  */
 

@@ -19,15 +19,14 @@ A feature-rich, layered map application built with React, TypeScript, and Leafle
     *   Import **KML/KMZ** files (e.g., from Google Earth).
     *   Save and Load full project state via **JSON**.
     *   Imported project objects keep their original download URL and ownership metadata. A user who imports another user's project can display the shared image URL but cannot delete the original owner's Storage file.
-*   **Cloud Sync**: Sign in with Google to sync your maps across devices using **Firebase Auth** and **Firestore**.
+*   **Cloud Sync**: Sign in with Google/Supabase to sync your maps across devices (see **Authentication Cutover** below).
 
 ## Tech Stack
 
 *   **Frontend**: React 18, TypeScript, Vite
 *   **Map Engine**: Leaflet, React-Leaflet
 *   **Styling**: Tailwind CSS, Lucide React (Icons)
-*   **Backend / Persistence**: Firebase Authentication, Firebase Firestore
-*   **Storage**: Supabase Storage (map images)
+*   **Backend / Persistence**: Supabase Postgres (workspace data), Supabase Auth (authentication), Supabase Storage (map images)
 *   **Utilities**: JSZip (KMZ support), @tmcw/togeojson (KML parsing)
 *   **Testing**: Vitest, React Testing Library
 
@@ -35,7 +34,7 @@ A feature-rich, layered map application built with React, TypeScript, and Leafle
 
 *   Node.js (v18 or higher)
 *   npm
-*   A Google Firebase account
+*   A Google account or email/password for Supabase Auth
 
 ## Installation
 
@@ -50,73 +49,43 @@ A feature-rich, layered map application built with React, TypeScript, and Leafle
     npm install
     ```
 
-## Configuration (Firebase)
+## Configuration (Supabase)
 
-To use Authentication and Cloud Storage, you must set up a Firebase Project.
+To use Authentication, data persistence, and Cloud Storage, you must set up a Supabase Project.
 
-1.  Go to the [Firebase Console](https://console.firebase.google.com/).
+1.  Go to the [Supabase Dashboard](https://supabase.com/dashboard).
 2.  Create a new project.
-3.  **Authentication**: Enable **Google** sign-in provider.
-    *   Go to *Authentication > Settings > Authorized Domains*.
-    *   Add `localhost` and your production domain.
-4.  **Firestore**: Create a database (start in **Test Mode** for development, or set up security rules).
-5.  **Get Config**:
-    *   Go to Project Settings.
-    *   Register a "Web App".
-    *   Copy the `firebaseConfig` object.
-6.  **Update Code**:
-    *   Copy `.env.example` to `.env`, inserting the values from the Firebase config.
+3.  **Authentication**: Enable **Google** and **Email** sign-in providers.
+    *   Configure Google OAuth client ID and secret from your Google Cloud Console.
+    *   Enable **Email** provider in Supabase Auth settings.
+4.  **Storage**: Create a **public** bucket named `map-images`; set its file size limit to 10 MB and allowed MIME types to `image/*`. Public URLs are used in saved map objects.
+5.  **Database**: Run the SQL migrations found in `supabase/migrations/`. These create the workspace schema, RLS policies, and auth functions.
 
-> **Note**: If you see a "Domain Not Authorized" error during login, ensure your current browser URL (e.g., `127.0.0.1` or `localhost`) is added to the Authorized Domains list in the Firebase Console.
+## Authentication Cutover (Phase 1 & 2)
 
-### Cloud Storage
+The app supports a staged cutover from Firebase Auth to Supabase Auth:
 
-Map images are stored in **Supabase Storage** (bucket `map-images`), while user data and authentication stay on Firebase. Supabase Storage receives the Firebase ID token so its policies can restrict writes to the signed-in user's folder. The bucket must be public because map objects store stable public image URLs; uploads and deletes remain protected by Storage RLS.
+### Phase 1 — Data Migration Window
 
-1.  In Supabase **Authentication → Third-Party Auth**, add your Firebase project using the Firebase Project ID from `.env` (`VITE_FIREBASE_PROJECT_ID`).
-2.  In Supabase **Storage**, create a **public** bucket named `map-images`; set its file size limit to 10 MB and allowed MIME types to `image/*`. Public URLs are used in saved map objects, so a private bucket would require signed URLs and URL refresh handling.
-3.  In the Supabase SQL Editor, apply the following policies. They allow upload/upsert/delete only under `users/<Firebase UID>/...`; reads use the public bucket URL.
+During this phase, the app still uses Firebase for sign-in, but Supabase enforces row-level security using Firebase UIDs from the verified token. The owner's `role: authenticated` custom claim is set on the Firebase user, and Supabase is configured with the Firebase project as a third-party auth provider. This allows the app to migrate workspace data to Supabase Postgres while Firebase Auth remains active.
 
-    ```sql
-    create policy "map images: read own object metadata" on storage.objects
-      for select to anon, authenticated
-      using (
-        bucket_id = 'map-images'
-        and (storage.foldername(name))[1] = 'users'
-        and (storage.foldername(name))[2] = (select auth.uid())::text
-      );
+1.  Configure Supabase with your Firebase project as a third-party auth provider (Project Settings → Third‑Party Auth).
+2.  Set the owner's `role: authenticated` claim on their Firebase user via the Firebase Admin SDK.
+3.  Run the migration utility (`scripts/migrate-firestore/migrate.mjs export` → `import`) to move workspace data from Firestore to Postgres.
+4.  Verify layer/object counts, IDs, and storage references before proceeding.
 
-    create policy "map images: upload to own folder" on storage.objects
-      for insert to anon, authenticated
-      with check (
-        bucket_id = 'map-images'
-        and (storage.foldername(name))[1] = 'users'
-        and (storage.foldername(name))[2] = (select auth.uid())::text
-      );
+### Phase 2 — Auth Switch
 
-    create policy "map images: update own object" on storage.objects
-      for update to anon, authenticated
-      using (
-        bucket_id = 'map-images'
-        and (storage.foldername(name))[1] = 'users'
-        and (storage.foldername(name))[2] = (select auth.uid())::text
-      )
-      with check (
-        bucket_id = 'map-images'
-        and (storage.foldername(name))[1] = 'users'
-        and (storage.foldername(name))[2] = (select auth.uid())::text
-      );
+After the data migration is verified, the app switches to Supabase Auth:
 
-    create policy "map images: delete own object" on storage.objects
-      for delete to anon, authenticated
-      using (
-        bucket_id = 'map-images'
-        and (storage.foldername(name))[1] = 'users'
-        and (storage.foldername(name))[2] = (select auth.uid())::text
-      );
-    ```
+1.  The owner signs in with the same Google email (or completes email/password reset) using Supabase.
+2.  An admin utility (`app_private.cutover_owner`) remaps workspace `user_id` values from the Firebase UID to the new Supabase Auth user ID in a single transaction.
+3.  Trusted `app_metadata.firebase_uid` is set on the Supabase Auth user, allowing Storage RLS to continue authorizing access to `users/<Firebase UID>/...` paths.
+4.  Firebase Auth is removed from the client; the app now uses `supabase.auth.onAuthStateChanged` for session observation.
 
-    `anon` is included because Firebase ID tokens do not necessarily contain Supabase's `role` claim. The policies still require a valid Firebase JWT and match its UID to the object path. The client also validates image type and size before upload; the bucket limits enforce them at the Storage service.
+### Rollback Before Phase 1 Writes Resume
+
+If needed before Postgres writes begin, the client can roll back to Firestore with the source intact. After Postgres writes begin, export or reverse‑copy those writes before reverting; otherwise new workspace edits would be lost.
 
 ## Usage
 

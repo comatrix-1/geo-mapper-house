@@ -1,8 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 
-// Supabase is used only for object storage (map images). Firestore and Auth
-// remain Firebase. Pass the Firebase ID token so Supabase Storage can enforce
-// per-user RLS policies against the Firebase UID.
+// Supabase is used for database persistence, object storage, and authentication.
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_KEY;
 
@@ -12,18 +10,7 @@ if (!supabaseUrl || !supabaseKey) {
   );
 }
 
-let getFirebaseAccessToken: () => Promise<string | null> = async () => null;
-
-/** Set by firebase.ts after Firebase Auth has been initialized. */
-export const setFirebaseAccessTokenProvider = (
-  provider: () => Promise<string | null>,
-): void => {
-  getFirebaseAccessToken = provider;
-};
-
-export const supabase = createClient(supabaseUrl, supabaseKey, {
-  accessToken: () => getFirebaseAccessToken(),
-});
+export const supabase = createClient(supabaseUrl, supabaseKey);
 
 export const MAP_IMAGES_BUCKET = 'map-images';
 
@@ -51,7 +38,7 @@ export const buildObjectImageStoragePath = (
 
 /**
  * Upload a map image to Supabase Storage. Returns the public download URL and
- * the storage path. Supabase receives the signed-in Firebase user's ID token.
+ * the storage path.
  */
 export const uploadMapImage = async (
   bucket: string,

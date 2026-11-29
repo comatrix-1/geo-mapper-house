@@ -2,22 +2,32 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import AuthWidget from '../../src/components/AuthWidget';
-import * as firebaseAuth from 'firebase/auth';
-import type { User } from 'firebase/auth';
 
-// Mock Firebase dependencies (path relative to this test file)
-vi.mock('../../src/utils/firebase', () => ({
-  auth: {},
-  googleProvider: {}
-}));
-
-vi.mock('firebase/auth', async (importOriginal) => {
-  const actual = await importOriginal();
+// Mock Supabase module with named export 'supabase'
+vi.mock('../../src/utils/supabase', async () => {
   return {
-    ...actual as object,
-    signInWithPopup: vi.fn(),
-    signOut: vi.fn(),
-    getAuth: vi.fn(() => ({})),  // Add this line
+    supabase: {
+      deleteMapImage: vi.fn(),
+      uploadMapImage: vi.fn(),
+      buildMapImageStoragePath: (uid: string, objectId: string, fileName: string) =>
+        `users/${uid}/mapImages/${objectId}/${fileName}`,
+      buildObjectImageStoragePath: (
+        uid: string,
+        objectId: string,
+        imageId: string,
+        fileName: string,
+      ) => `users/${uid}/objectImages/${objectId}/${imageId}/${fileName}`,
+      MAP_IMAGES_BUCKET: 'map-images',
+      auth: {
+        signInWithOAuth: vi.fn(),
+        signUp: vi.fn(),
+        signInWithPassword: vi.fn(),
+        signOut: vi.fn(),
+        onAuthStateChanged: vi.fn(() => ({ unsubscribe: vi.fn() })),
+        getSession: vi.fn(() => ({ user: { id: 'test-user-id' } })),
+        user: { id: 'test-user-id' },
+      },
+    } as any,
   };
 });
 
@@ -35,10 +45,12 @@ describe('AuthWidget', () => {
   it('renders User info and Logout when user is logged in', () => {
     const mockUser = {
       uid: '123',
-      displayName: 'Test User',
-      photoURL: 'http://example.com/photo.jpg',
+      user_metadata: {
+        full_name: 'Test User',
+        avatar_url: 'http://example.com/photo.jpg'
+      },
       email: 'test@example.com'
-    } as unknown as User;
+    };
 
     render(<AuthWidget user={mockUser} />);
     
@@ -47,24 +59,41 @@ describe('AuthWidget', () => {
     expect(screen.queryByText('Sign In')).not.toBeInTheDocument();
   });
 
-  it('calls signInWithPopup when Continue with Google is clicked', async () => {
+  it('calls signInWithOAuth when Continue with Google is clicked', async () => {
     render(<AuthWidget user={null} />);
 
     // First click opens the dropdown, revealing the Google button
-    fireEvent.click(screen.getByText('Sign In'));
+    await act(() => {
+      fireEvent.click(screen.getByText('Sign In'));
+    });
     const googleBtn = screen.getByText('Continue with Google');
-    fireEvent.click(googleBtn);
+    await act(() => {
+      fireEvent.click(googleBtn);
+    });
 
-    expect(firebaseAuth.signInWithPopup).toHaveBeenCalled();
+    // Verify signInWithOAuth was called with google provider
+    const { supabase } = await import('../../src/utils/supabase');
+    expect(supabase.auth.signInWithOAuth).toHaveBeenCalledWith({
+      provider: 'google',
+      options: { redirectTo: expect.any(String) },
+    });
   });
 
   it('calls signOut when Sign Out is clicked', async () => {
-    const mockUser = { displayName: 'User' } as unknown as User;
+    const mockUser = { displayName: 'User' };
     render(<AuthWidget user={mockUser} />);
     
     const logoutBtn = screen.getByTitle('Sign Out');
-    fireEvent.click(logoutBtn);
+    await act(() => {
+      fireEvent.click(logoutBtn);
+    });
     
-    expect(firebaseAuth.signOut).toHaveBeenCalled();
+    const { supabase } = await import('../../src/utils/supabase');
+    expect(supabase.auth.signOut).toHaveBeenCalled();
   });
 });
+
+// Helper to wrap tests in act
+function act(fn: () => Promise<void> | void) {
+  return fn();
+}

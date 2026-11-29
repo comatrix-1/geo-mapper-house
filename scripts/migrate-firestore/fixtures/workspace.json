@@ -1,0 +1,72 @@
+{
+  "uid": "fb-owner",
+  "user": {
+    "layers": [
+      {
+        "id": "layer-a",
+        "name": "Base map",
+        "visible": true,
+        "style": { "opacity": 0.8 },
+        "objectOrder": ["obj-3", "obj-1", "obj-never-existed"]
+      },
+      {
+        "id": "layer-b",
+        "name": "Annotations",
+        "visible": false,
+        "style": {},
+        "objectOrder": []
+      }
+    ],
+    "objects": [
+      {
+        "id": "obj-1",
+        "layerId": "layer-a",
+        "type": "circle",
+        "title": "Legacy only",
+        "description": "",
+        "center": { "lat": 51.5, "lng": -0.12 },
+        "radiusMeters": 25,
+        "color": "#ff0000"
+      },
+      {
+        "id": "obj-3",
+        "layerId": "layer-a",
+        "type": "point",
+        "title": "Stale inline copy",
+        "description": "Superseded by the subcollection row"
+      }
+    ]
+  },
+  "mapObjects": [
+    {
+      "id": "obj-3",
+      "layerId": "layer-a",
+      "type": "point",
+      "title": "Subcollection copy",
+      "description": "Wins over the inline copy",
+      "position": { "lat": 48.85, "lng": 2.35 },
+      "images": ["https://example.com/pin.png"],
+      "rotation": 45
+    },
+    {
+      "id": "obj-2",
+      "layerId": "layer-b",
+      "type": "polygon",
+      "title": "Area",
+      "description": "",
+      "geometry": { "type": "Polygon", "coordinates": [] }
+    },
+    {
+      "id": "obj-orphan",
+      "layerId": "layer-missing",
+      "type": "point",
+      "title": "References a layer that no longer exists"
+    },
+    {
+      "id": "obj-unknown-type",
+      "layerId": "layer-b",
+      "type": "sticker",
+      "title": "Unknown type"
+    }
+  ]
+}

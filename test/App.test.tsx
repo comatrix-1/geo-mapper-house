@@ -7,11 +7,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // value and pokes every mounted `useAuthUser` instance's React setter so the
 // app re-renders with the new session — mirroring `onAuthStateChanged`.
 const authState = vi.hoisted(() => {
-  const setters: Array<(u: { uid: string } | null) => void> = [];
+  const setters: Array<(u: { id: string } | null) => void> = [];
   return {
     setters,
-    setUser: (uid: string | null) => {
-      const user = uid ? { uid } : null;
+    setUser: (id: string | null) => {
+      const user = id ? { id } : null;
       setters.forEach((set) => set(user));
     },
   };
@@ -34,9 +34,7 @@ vi.mock('../src/hooks/use-auth-user', async () => {
   };
 });
 
-const mockFb = vi.hoisted(() => ({
-  saveObject: vi.fn(),
-  deleteObject: vi.fn(),
+const mockSb = vi.hoisted(() => ({
   deleteMapImage: vi.fn(),
   uploadMapImage: vi.fn(),
   buildMapImageStoragePath: (uid: string, objectId: string, fileName: string) =>
@@ -48,22 +46,15 @@ const mockFb = vi.hoisted(() => ({
     fileName: string,
   ) => `users/${uid}/objectImages/${objectId}/${imageId}/${fileName}`,
   MAP_IMAGES_BUCKET: 'map-images',
-  loadUserData: vi.fn().mockResolvedValue({ layers: null, objects: [] }),
-  saveLayers: vi.fn(),
-  saveObjectsBatch: vi.fn(),
 }));
-vi.mock('../src/utils/firebase', () => ({
-  saveObject: mockFb.saveObject,
-  deleteObject: mockFb.deleteObject,
-  deleteMapImage: mockFb.deleteMapImage,
-  uploadMapImage: mockFb.uploadMapImage,
-  buildMapImageStoragePath: mockFb.buildMapImageStoragePath,
-  buildObjectImageStoragePath: mockFb.buildObjectImageStoragePath,
-  MAP_IMAGES_BUCKET: mockFb.MAP_IMAGES_BUCKET,
-  loadUserData: mockFb.loadUserData,
-  saveLayers: mockFb.saveLayers,
-  saveObjectsBatch: mockFb.saveObjectsBatch,
-}));
+vi.mock('../src/utils/supabase', () => ({
+  deleteMapImage: mockSb.deleteMapImage,
+  uploadMapImage: mockSb.uploadMapImage,
+  buildMapImageStoragePath: mockSb.buildMapImageStoragePath,
+  buildObjectImageStoragePath: mockSb.buildObjectImageStoragePath,
+  MAP_IMAGES_BUCKET: mockSb.MAP_IMAGES_BUCKET,}));
+vi.mock('../src/utils/firebase', () => ({}));
+
 
 const mockImg = vi.hoisted(() => ({
   validateImageFile: vi.fn(),
@@ -90,6 +81,8 @@ const workspaceState = vi.hoisted(() => ({
   setObjects: vi.fn(),
   deleteObject: vi.fn(),
   persistObject: vi.fn(),
+  createObject: vi.fn().mockResolvedValue(undefined),
+  removeObject: vi.fn().mockResolvedValue(undefined),
   patchObject: vi.fn(),
   replaceAll: vi.fn(),
   importData: vi.fn(),
@@ -208,12 +201,7 @@ beforeEach(() => {
   mockImg.validateImageFile.mockReturnValue(null);
   mockImg.getImageDimensions.mockResolvedValue({ width: 800, height: 600 });
   mockImg.createImageBounds.mockReturnValue({ southWest: { lat: 1, lng: 1 }, northEast: { lat: 5, lng: 5 } });
-  mockFb.uploadMapImage.mockResolvedValue(uploadedImage);
-  // The workspace loads from Firestore on sign-in; mirror that by returning
-  // whatever objects the test has pre-seeded into the shared state.
-  mockFb.loadUserData.mockImplementation(() =>
-    Promise.resolve({ layers: workspaceState.layers, objects: workspaceState.objects }),
-  );
+  mockSb.uploadMapImage.mockResolvedValue(uploadedImage);
   workspaceState.objects = [];
 });
 
@@ -241,8 +229,7 @@ describe('App image upload flow', () => {
 
     await user.upload(screen.getByLabelText('Choose image file'), pngFile);
 
-    expect(mockFb.saveObject).toHaveBeenCalledWith(
-      'u1',
+    expect(workspaceState.createObject).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'image',
         layerId: '1',
@@ -257,11 +244,11 @@ describe('App image upload flow', () => {
     render(<App />);
 
     authState.setUser('u1');
-    mockFb.saveObject.mockRejectedValueOnce(new Error('Firestore unavailable'));
+    workspaceState.createObject.mockRejectedValueOnce(new Error('Firestore unavailable'));
 
     await user.upload(screen.getByLabelText('Choose image file'), pngFile);
 
-    expect(mockFb.deleteMapImage).toHaveBeenCalledWith('map-images', uploadedImage.storagePath);
+    expect(mockSb.deleteMapImage).toHaveBeenCalledWith('map-images', uploadedImage.storagePath);
     expect(screen.getByRole('alert')).toHaveTextContent('Could not save image overlay.');
   });
 });
@@ -276,8 +263,8 @@ describe('App image deletion', () => {
     await selectObject(user, 'img-owned');
     await user.click(screen.getByRole('button', { name: 'Delete Object' }));
 
-    expect(mockFb.deleteMapImage).toHaveBeenCalledWith('map-images', ownedImage.storagePath);
-    expect(mockFb.deleteObject).toHaveBeenCalledWith('u1', ownedImage.id);
+    expect(mockSb.deleteMapImage).toHaveBeenCalledWith('map-images', ownedImage.storagePath);
+    expect(workspaceState.removeObject).toHaveBeenCalledWith(ownedImage.id);
   });
 
   it('never deletes another user Storage file when deleting an imported image', async () => {
@@ -289,8 +276,8 @@ describe('App image deletion', () => {
     await selectObject(user, 'img-imported');
     await user.click(screen.getByRole('button', { name: 'Delete Object' }));
 
-    expect(mockFb.deleteMapImage).not.toHaveBeenCalled();
-    expect(mockFb.deleteObject).toHaveBeenCalledWith('u1', importedImage.id);
+    expect(mockSb.deleteMapImage).not.toHaveBeenCalled();
+    expect(workspaceState.removeObject).toHaveBeenCalledWith(importedImage.id);
   });
 
   it('retains the object and shows an error when Storage deletion is denied', async () => {
@@ -299,13 +286,13 @@ describe('App image deletion', () => {
     render(<App />);
 
     authState.setUser('u1');
-    mockFb.deleteMapImage.mockRejectedValueOnce(new Error('Storage denied'));
+    mockSb.deleteMapImage.mockRejectedValueOnce(new Error('Storage denied'));
     await selectObject(user, 'img-owned');
     await user.click(screen.getByRole('button', { name: 'Delete Object' }));
 
     expect(screen.getByRole('alert')).toHaveTextContent('Could not delete image file.');
     expect(screen.getByAltText(ownedImage.title)).toBeInTheDocument();
-    expect(mockFb.deleteObject).not.toHaveBeenCalled();
+    expect(workspaceState.removeObject).not.toHaveBeenCalled();
   });
 });
 
@@ -386,8 +373,8 @@ describe('App object image attachments', () => {
 
     await attachFiles(user, [goodFile, badFile]);
 
-    expect(mockFb.uploadMapImage).not.toHaveBeenCalled();
-    expect(mockFb.saveObject).not.toHaveBeenCalled();
+    expect(mockSb.uploadMapImage).not.toHaveBeenCalled();
+    expect(workspaceState.createObject).not.toHaveBeenCalled();
     expect(workspaceState.patchObject).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent('bad.txt');
   });
@@ -398,7 +385,7 @@ describe('App object image attachments', () => {
     render(<App />);
     authState.setUser('u1');
 
-    mockFb.uploadMapImage.mockImplementation(
+    mockSb.uploadMapImage.mockImplementation(
       (_bucket: string, storagePath: string) =>
         Promise.resolve({
           imageUrl: `https://download.example/${storagePath}`,
@@ -410,8 +397,8 @@ describe('App object image attachments', () => {
     const fileB = new File(['b'], 'b.png', { type: 'image/png' });
     await attachFiles(user, [fileA, fileB]);
 
-    expect(mockFb.uploadMapImage).toHaveBeenCalledTimes(2);
-    expect(mockFb.uploadMapImage.mock.calls[0][1]).toMatch(
+    expect(mockSb.uploadMapImage).toHaveBeenCalledTimes(2);
+    expect(mockSb.uploadMapImage.mock.calls[0][1]).toMatch(
       /^users\/u1\/objectImages\/point-1\//,
     );
     // One Firestore write for the whole batch, existing attachments kept.
@@ -430,7 +417,7 @@ describe('App object image attachments', () => {
     render(<App />);
     authState.setUser('u1');
 
-    mockFb.uploadMapImage.mockImplementation(
+    mockSb.uploadMapImage.mockImplementation(
       (_bucket: string, _storagePath: string, file: File) =>
         file.name === 'fail.png'
           ? Promise.reject(new Error('Storage down'))
@@ -457,7 +444,7 @@ describe('App object image attachments', () => {
     workspaceState.objects = [pointWithAttachments];
     render(<App />);
     authState.setUser('u1');
-    mockFb.deleteMapImage.mockRejectedValueOnce(new Error('Storage denied'));
+    mockSb.deleteMapImage.mockRejectedValueOnce(new Error('Storage denied'));
 
     await user.click(screen.getByText('Photo point'));
     await user.click(screen.getByRole('button', { name: 'Remove image a1.png' }));
@@ -466,7 +453,7 @@ describe('App object image attachments', () => {
     expect(workspaceState.patchObject).toHaveBeenCalledWith('point-1', {
       images: [attachment2],
     });
-    expect(mockFb.deleteMapImage).toHaveBeenCalledWith(
+    expect(mockSb.deleteMapImage).toHaveBeenCalledWith(
       'map-images',
       attachment1.storagePath,
     );
@@ -483,7 +470,7 @@ describe('App object image attachments', () => {
     await user.click(screen.getByRole('button', { name: 'Remove image a2.png' }));
 
     // The imported attachment belongs to u2: removal is Firestore-only.
-    expect(mockFb.deleteMapImage).not.toHaveBeenCalled();
+    expect(mockSb.deleteMapImage).not.toHaveBeenCalled();
     // The workspace mock keeps the seeded objects, so the filter is computed
     // against them: only att-2 (the removed one) is dropped.
     expect(workspaceState.patchObject).toHaveBeenCalledWith('point-1', {
@@ -500,17 +487,17 @@ describe('App object image attachments', () => {
     await user.click(screen.getByText('Photo point'));
     await user.click(screen.getByRole('button', { name: 'Delete Object' }));
 
-    expect(mockFb.deleteMapImage).toHaveBeenCalledWith(
+    expect(mockSb.deleteMapImage).toHaveBeenCalledWith(
       'map-images',
       attachment1.storagePath,
     );
     // The imported attachment belongs to u2 and is never storage-deleted.
-    expect(mockFb.deleteMapImage).not.toHaveBeenCalledWith(
+    expect(mockSb.deleteMapImage).not.toHaveBeenCalledWith(
       'map-images',
       attachment2.storagePath,
     );
-    expect(mockFb.deleteObject).toHaveBeenCalledWith('u1', 'point-1');
-    expect(workspaceState.deleteObject).toHaveBeenCalledWith('point-1');
+    expect(workspaceState.removeObject).toHaveBeenCalledWith('point-1');
+    expect(workspaceState.removeObject).toHaveBeenCalledWith('point-1');
   });
 
   it('still deletes the object when attachment cleanup fails, surfacing the failure', async () => {
@@ -518,7 +505,7 @@ describe('App object image attachments', () => {
     workspaceState.objects = [pointWithAttachments];
     render(<App />);
     authState.setUser('u1');
-    mockFb.deleteMapImage.mockRejectedValue(new Error('Storage denied'));
+    mockSb.deleteMapImage.mockRejectedValue(new Error('Storage denied'));
 
     await user.click(screen.getByText('Photo point'));
     await user.click(screen.getByRole('button', { name: 'Delete Object' }));
@@ -526,7 +513,7 @@ describe('App object image attachments', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Could not delete image file(s): a1.png'
     );
-    expect(mockFb.deleteObject).toHaveBeenCalledWith('u1', 'point-1');
-    expect(workspaceState.deleteObject).toHaveBeenCalledWith('point-1');
+    expect(workspaceState.removeObject).toHaveBeenCalledWith('point-1');
+    expect(workspaceState.removeObject).toHaveBeenCalledWith('point-1');
   });
 });

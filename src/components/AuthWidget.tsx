@@ -1,15 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
-import {
-  signInWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
-  signOut,
-} from "firebase/auth";
-import type { User } from "firebase/auth";
-import { auth, googleProvider } from "../utils/firebase";
-import { formatFirebaseError } from "../utils/authErrors";
-import type { AuthErrorLike } from "../utils/authErrors";
+import { supabase } from "../utils/supabase";
+import { formatSupabaseError } from "../utils/authErrors";
+import type { User } from "@supabase/supabase-js";
 import {
   LogIn,
   LogOut,
@@ -43,8 +35,6 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
       ) {
         setIsOpen(false);
         setError(null);
-        // Resetting mode to sign-in on close is optional, but keeps it simple
-        // setIsRegistering(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -55,19 +45,19 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
     setError(null);
     setIsLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          // Redirect to the current page after sign-in
+          redirectTo: window.location.href.split("?")[0],
+        },
+      });
+      if (error) throw error;
       setIsOpen(false);
     } catch (error) {
-      const authError = error as AuthErrorLike;
-      console.error("Google Login failed", authError);
-      if (
-        authError.code === "auth/popup-closed-by-user" ||
-        authError.code === "auth/cancelled-popup-request"
-      ) {
-        setIsLoading(false);
-        return;
-      }
-      setError(formatFirebaseError(authError));
+      console.error("Google Login failed", error);
+      const authError = error as Error;
+      setError(formatSupabaseError(authError));
     } finally {
       setIsLoading(false);
     }
@@ -82,19 +72,23 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
     try {
       if (isRegistering) {
         // Registration Flow
-        const userCredential = await createUserWithEmailAndPassword(
-          auth,
+        const { error } = await supabase.auth.signUp({
           email,
-          password
-        );
-        if (displayName.trim()) {
-          await updateProfile(userCredential.user, {
-            displayName: displayName.trim(),
-          });
-        }
+          password,
+          options: {
+            data: {
+              displayName: displayName.trim(),
+            },
+          },
+        });
+        if (error) throw error;
       } else {
         // Login Flow
-        await signInWithEmailAndPassword(auth, email, password);
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) throw error;
       }
 
       setIsOpen(false);
@@ -102,9 +96,8 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
       setPassword("");
       setDisplayName("");
     } catch (error) {
-      const authError = error as AuthErrorLike;
-      console.error("Email Auth failed", authError);
-      setError(formatFirebaseError(authError));
+      console.error("Email Auth failed", error);
+      setError(formatSupabaseError(error));
     } finally {
       setIsLoading(false);
     }
@@ -117,7 +110,7 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      await supabase.auth.signOut();
       setIsOpen(false);
     } catch (error) {
       console.error("Logout failed", error);
@@ -127,9 +120,9 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
   if (user) {
     return (
       <div className="flex items-center gap-2 bg-white/90 backdrop-blur border border-gray-200 rounded-full pl-1 pr-3 py-1 shadow-sm">
-        {user.photoURL ? (
+        {user.user_metadata?.avatar_url ? (
           <img
-            src={user.photoURL}
+            src={user.user_metadata.avatar_url}
             alt="Profile"
             className="w-7 h-7 rounded-full border border-gray-200"
           />
@@ -143,7 +136,7 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
             Logged In
           </span>
           <span className="text-xs font-medium text-gray-700 max-w-[80px] truncate">
-            {user.displayName || user.email || "User"}
+            {user.user_metadata?.full_name || user.email || "User"}
           </span>
         </div>
         <button
@@ -161,9 +154,7 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center gap-2 bg-white/90 backdrop-blur border border-gray-200 text-gray-700 px-3 py-1.5 rounded-full shadow-sm hover:bg-gray-50 transition-all text-sm font-medium ${
-          isOpen ? "ring-2 ring-blue-100 border-blue-400" : ""
-        }`}
+        className={`flex items-center gap-2 bg-white/90 backdrop-blur border border-gray-200 text-gray-700 px-3 py-1.5 rounded-full shadow-sm hover:bg-gray-50 transition-all text-sm font-medium ${isOpen ? "ring-2 ring-blue-100 border-blue-400" : ""}`}
       >
         <LogIn size={16} className="text-blue-600" />
         <span>{isRegistering ? "Sign Up" : "Sign In"}</span>
@@ -193,11 +184,11 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
                   fill="#34A853"
                 />
                 <path
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
                   fill="#FBBC05"
                 />
                 <path
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.30 4.53 6.16-4.53z"
                   fill="#EA4335"
                 />
               </svg>
@@ -208,7 +199,7 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
               <div className="absolute inset-0 flex items-center">
                 <div className="w-full border-t border-gray-200"></div>
               </div>
-              <div className="relative flex justify-center text-xs uppercase">
+              <div className="relative justify-center text-xs uppercase">
                 <span className="bg-white px-2 text-gray-400">
                   Or {isRegistering ? "sign up" : "sign in"} with email
                 </span>
@@ -300,15 +291,41 @@ const AuthWidget: React.FC<AuthWidgetProps> = ({ user }) => {
                   {error}
                 </div>
               </div>
-              {error.includes("Domain Not Authorized") && (
+              {error.includes("invalid login credentials") && (
                 <div className="mt-2 text-[10px] text-blue-700 flex gap-1 items-center hover:underline cursor-pointer">
                   <ExternalLink size={10} />
                   <a
-                    href="https://console.firebase.google.com/"
+                    href="https://supabase.com/docs/guides/auth"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Open Firebase Console
+                    Supabase Auth docs
+                  </a>
+                </div>
+              )}
+
+              {error.includes("Email not confirmed") && (
+                <div className="mt-2 text-[10px] text-blue-700 flex gap-1 items-center hover:underline cursor-pointer">
+                  <ExternalLink size={10} />
+                  <a
+                    href="https://supabase.com/docs/guides/auth/email-confirmation"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Email confirmation guide
+                  </a>
+                </div>
+              )}
+
+              {error.includes("Too many requests") && (
+                <div className="mt-2 text-[10px] text-blue-700 flex gap-1 items-center hover:underline cursor-pointer">
+                  <ExternalLink size={10} />
+                  <a
+                    href="https://supabase.com/docs/guides/auth/rate-limiting"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Rate limiting guide
                   </a>
                 </div>
               )}

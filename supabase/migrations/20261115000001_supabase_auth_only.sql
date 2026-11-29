@@ -1,32 +1,53 @@
--- Supabase Auth only migration: simplifies auth_config to use Supabase Auth
--- exclusively, drops Firebase-specific columns and simplifies functions to use
--- auth.uid() directly.
+-- Supabase Auth only: simplifies auth_config to use Supabase Auth exclusively,
+-- drops Firebase-specific columns, and simplifies the owner identity functions
+-- to call auth.uid() directly.
 
--- Drop the firebase_project_id column from auth_config
+-- Drop the firebase_project_id column (may not exist if Phase 1 never ran)
 alter table app_private.auth_config drop column if exists firebase_project_id;
 
--- Simplify the owner_source check constraint to only allow 'supabase_auth'
+-- Tighten the check constraint so 'firebase' is no longer a valid value.
+-- The column default and existing row are updated below.
+alter table app_private.auth_config
+  drop constraint if exists auth_config_owner_source_check;
+alter table app_private.auth_config
+  add constraint auth_config_owner_source_check
+    check (owner_source = 'supabase_auth');
+alter table app_private.auth_config
+  alter column owner_source set default 'supabase_auth';
+
+-- Ensure the singleton row exists and is set to 'supabase_auth'
+insert into app_private.auth_config (singleton, owner_source)
+values (true, 'supabase_auth')
+on conflict (singleton) do update
+  set owner_source = 'supabase_auth', updated_at = now();
+
 comment on column app_private.auth_config.owner_source is
   'Which identity the token subject resolves to. "supabase_auth" only.';
 
--- Update the owner_source value on the singleton row to 'supabase_auth'
-update app_private.auth_config set owner_source = 'supabase_auth' where singleton;
-
--- Simplify current_owner_id() to use auth.uid() directly
+-- Simplify current_owner_id() to call auth.uid() directly
 create or replace function app_private.current_owner_id()
 returns text
-language plpgsql
+language sql
 stable
 security definer
 set search_path = ''
-as $$\begindeclare\n  cfg app_private.auth_config;\nbegin\n  select * into cfg from app_private.auth_config where singleton;\n  if cfg is null then\n    return null;\n  end if;\n\n  if cfg.owner_source = 'supabase_auth' then\n    return nullif(auth.uid()::text, '');\n  end if;\n\n  return null;\nend;\n$$;\n\n-- Simplify current_storage_owner_id() to use auth.uid() directly
+as $$
+  select nullif(auth.uid()::text, '')
+$$;
+
+-- Simplify current_storage_owner_id() — Storage paths are rooted at the
+-- Supabase Auth user id now that Firebase is gone
 create or replace function app_private.current_storage_owner_id()
 returns text
-language plpgsql
+language sql
 stable
 security definer
 set search_path = ''
-as $$\begindeclare\n  cfg app_private.auth_config;\nbegin\n  select * into cfg from app_private.auth_config where singleton;\n  if cfg is null then\n    return null;\n  end if;\n\n  if cfg.owner_source = 'supabase_auth' then\n    return nullif(auth.uid()::text, '');\n  end if;\n\n  return null;\nend;\n$$;\n\n-- Re-grant execute on both functions to authenticated
-revoke all on function app_private.current_owner_id() from public;\nrevoke all on function app_private.current_storage_owner_id() from public;\ngrant execute on function app_private.current_owner_id() to authenticated;\ngrant execute on function app_private.current_storage_owner_id() to authenticated;
+as $$
+  select nullif(auth.uid()::text, '')
+$$;
 
--- --- Workspace row access -------------------------------------------------\n\nalter table public.layers enable row level security;\nalter table public.map_objects enable row level security;\n\ndrop policy if exists \"layers: owner reads\" on public.layers;\ncreate policy \"layers: owner reads\" on public.layers\n  for select to authenticated\n  using (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"layers: owner inserts\" on public.layers;\ncreate policy \"layers: owner inserts\" on public.layers\n  for insert to authenticated\n  with check (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"layers: owner updates\" on public.layers;\ncreate policy \"layers: owner updates\" on public.layers\n  for update to authenticated\n  using (user_id = app_private.current_owner_id())\n  with check (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"layers: owner deletes\" on public.layers;\ncreate policy \"layers: owner deletes\" on public.layers\n  for delete to authenticated\n  using (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"map objects: owner reads\" on public.map_objects;\ncreate policy \"map objects: owner reads\" on public.map_objects\n  for select to authenticated\n  using (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"map objects: owner inserts\" on public.map_objects;\ncreate policy \"map objects: owner inserts\" on public.map_objects\n  for insert to authenticated\n  with check (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"map objects: owner updates\" on public.map_objects;\ncreate policy \"map objects: owner updates\" on public.map_objects\n  for update to authenticated\n  using (user_id = app_private.current_owner_id())\n  with check (user_id = app_private.current_owner_id());\n\ndrop policy if exists \"map objects: owner deletes\" on public.map_objects;\ncreate policy \"map objects: owner deletes\" on public.map_objects\n  for delete to authenticated\n  using (user_id = app_private.current_owner_id());\n\n-- --- Storage --------------------------------------------------------------\n\n-- Public bucket: saved map objects persist getPublicUrl() results. Writes and\n-- object metadata stay restricted to the owner's users/<uid>/... prefix.\ninsert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)\nvalues ('map-images', 'map-images', true, 10485760, array['image/*'])\non conflict (id) do update\n  set public = excluded.public,\n      file_size_limit = excluded.file_size_limit,\n      allowed_mime_types = excluded.allowed_mime_types;\n\ndrop policy if exists \"map images: owner reads metadata\" on storage.objects;\ncreate policy \"map images: owner reads metadata\" on storage.objects\n  for select to authenticated\n  using (\n    bucket_id = 'map-images'\n    and coalesce((storage.foldername(name))[1], '') = 'users'\n    and (storage.foldername(name))[2] = app_private.current_storage_owner_id()\n  );\n\ndrop policy if exists \"map images: owner uploads\" on storage.objects;\ncreate policy \"map images: owner uploads\" on storage.objects\n  for insert to authenticated\n  with check (\n    bucket_id = 'map-images'\n    and coalesce((storage.foldername(name))[1], '') = 'users'\n    and (storage.foldername(name))[2] = app_private.current_storage_owner_id()\n  );\n\ndrop policy if exists \"map images: owner updates\" on storage.objects;\ncreate policy \"map images: owner updates\" on storage.objects\n  for update to authenticated\n  using (\n    bucket_id = 'map-images'\n    and coalesce((storage.foldername(name))[1], '') = 'users'\n    and (storage.foldername(name))[2] = app_private.current_storage_owner_id()\n  )\n  with check (\n    bucket_id = 'map-images'\n    and coalesce((storage.foldername(name))[1], '') = 'users'\n    and (storage.foldername(name))[2] = app_private.current_storage_owner_id()\n  );\n\ndrop policy if exists \"map images: owner deletes\" on storage.objects;\ncreate policy \"map images: owner deletes\" on storage.objects\n  for delete to authenticated\n  using (\n    bucket_id = 'map-images'\n    and coalesce((storage.foldername(name))[1], '') = 'users'\n    and (storage.foldername(name))[2] = app_private.current_storage_owner_id()\n  );\n
+revoke all on function app_private.current_owner_id() from public;
+revoke all on function app_private.current_storage_owner_id() from public;
+grant execute on function app_private.current_owner_id() to authenticated;
+grant execute on function app_private.current_storage_owner_id() to authenticated;

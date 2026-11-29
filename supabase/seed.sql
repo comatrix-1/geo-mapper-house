@@ -1,0 +1,2 @@
+-- Intentionally empty: the workspace is created by the app and the migration
+-- utility, not by seed data. See supabase/migrations for the schema.

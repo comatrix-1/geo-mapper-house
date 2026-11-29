@@ -22,7 +22,7 @@ export interface MapObjectImage {
   fileName: string;
   /** Storage path of the file, when it was uploaded by the app. */
   storagePath?: string;
-  /** Firebase UID of the user who uploaded the file, for ownership-scoped cleanup. */
+  /** Supabase Auth user id of the user who uploaded the file, for ownership-scoped cleanup. */
   storageOwnerId?: string;
 }
 

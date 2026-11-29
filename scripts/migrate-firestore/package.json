@@ -1,0 +1,19 @@
+{
+  "name": "geo-mapper-firestore-migration",
+  "private": true,
+  "type": "module",
+  "description": "Admin-only Firestore to Supabase Postgres workspace migration. Not part of the app build.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "export": "node migrate.mjs export",
+    "import": "node migrate.mjs import",
+    "set-role-claim": "node set-role-claim.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "pg": "^8.13.0"
+  }
+}

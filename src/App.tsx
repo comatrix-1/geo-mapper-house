@@ -8,9 +8,9 @@ import MapHintBanner from './components/MapHintBanner';
 import { SidebarProvider, SidebarInset, SidebarTrigger } from '@/components/ui/sidebar';
 import { saveProjectToFile, loadProjectFromFile } from './utils/fileImporter';
 import {
-  saveObject, deleteObject, uploadMapImage, deleteMapImage,
+  uploadMapImage, deleteMapImage,
   buildMapImageStoragePath, buildObjectImageStoragePath, MAP_IMAGES_BUCKET
-} from './utils/firebase';
+} from './utils/supabase';
 import {
   validateImageFile,
   getImageDimensions,
@@ -25,15 +25,18 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
  * Composition root: wires the app's subsystems together and owns layout only.
- * - useAuthUser:   Firebase auth session (observer)
- * - useWorkspace:  layers/objects state + Firestore persistence (facade)
+ * - useAuthUser:   Supabase Auth session (observer)
+ * - useWorkspace:  layers/objects state + Postgres persistence (facade)
  * - useMapSession: drawing/selection/focus/ruler interaction rules
  * Cross-domain rules (e.g. deleting the selected object clears the selection)
  * are coordinated here rather than inside any single subsystem.
  */
 const App: React.FC = () => {
+  // One banner reports storage, persistence, and RPC failures.
+  const [appError, setError] = useState<string | null>(null);
+
   const user = useAuthUser();
-  const workspace = useWorkspace(user?.uid ?? null);
+  const workspace = useWorkspace(user?.id ?? null, setError);
   const session = useMapSession(workspace.layers.length > 0);
 
   // Objects can only be drawn into a layer, so the shape tools stay off while
@@ -57,7 +60,7 @@ const App: React.FC = () => {
 
   // Storage is only cleaned up for files the current user owns. Imported
   // objects (a different owner, or no owner/path) keep their download URL and
-  // are removed through Firestore only — never through Storage. Returns true
+  // are removed from the database only — never through Storage. Returns true
   // when the object was removed from local state, false when it was retained.
   const deleteObjectSafely = async (id: string): Promise<boolean> => {
     const target = workspace.objects.find((o) => o.id === id);
@@ -66,7 +69,7 @@ const App: React.FC = () => {
     const isOwnedImage =
       !!user &&
       target.type === 'image' &&
-      target.storageOwnerId === user.uid &&
+      target.storageOwnerId === user.id &&
       !!target.storagePath;
 
     if (isOwnedImage) {
@@ -85,7 +88,7 @@ const App: React.FC = () => {
     // object, so cleanup is best-effort: each owned file is removed, a
     // failure is surfaced but never blocks the object deletion below.
     const ownedAttachments = (target.images ?? []).filter(
-      (img) => !!user && img.storageOwnerId === user.uid && !!img.storagePath,
+      (img) => !!user && img.storageOwnerId === user.id && !!img.storagePath,
     );
     const failedAttachments: string[] = [];
     for (const img of ownedAttachments) {
@@ -101,14 +104,13 @@ const App: React.FC = () => {
     }
 
     try {
-      if (user) await deleteObject(user.uid, id);
+      await workspace.removeObject(id);
     } catch (err) {
       console.error('Failed to delete object:', err);
       setError(isOwnedImage ? 'Could not delete image overlay.' : 'Could not delete object.');
       return false;
     }
 
-    workspace.deleteObject(id);
     return true;
   };
 
@@ -132,11 +134,10 @@ const App: React.FC = () => {
   };
 
   // Image upload is orchestrated here (not in MapBoard) so the signed-in
-  // check, validation, storage, Firestore save, and orphan cleanup are one
+  // check, validation, storage, database save, and orphan cleanup are one
   // atomic flow. The map instance is supplied by MapBoard via onMapReady so
   // the initial bounds can be computed from the live viewport.
   const mapRef = useRef<L.Map | null>(null);
-  const [imageError, setError] = useState<string | null>(null);
   const handleMapReady = (map: L.Map) => {
     mapRef.current = map;
   };
@@ -159,7 +160,7 @@ const App: React.FC = () => {
     // Generate the object id before upload so the storage path is stable
     // even if the upload itself fails.
     const objectId = crypto.randomUUID();
-    const storagePath = buildMapImageStoragePath(user.uid, objectId, file.name);
+    const storagePath = buildMapImageStoragePath(user.id, objectId, file.name);
 
     let uploaded;
     try {
@@ -193,7 +194,7 @@ const App: React.FC = () => {
       description: '',
       imageUrl: uploaded.imageUrl,
       storagePath: uploaded.storagePath,
-      storageOwnerId: user.uid,
+      storageOwnerId: user.id,
       fileName: file.name,
       contentType: file.type,
       bounds,
@@ -202,7 +203,7 @@ const App: React.FC = () => {
     // Persist before touching local state: if the save fails the uploaded
     // file is removed and the user's map is left unchanged.
     try {
-      await saveObject(user.uid, imageObject);
+      await workspace.createObject(imageObject);
     } catch (err) {
       console.error('Failed to save image overlay:', err);
       try {
@@ -213,8 +214,6 @@ const App: React.FC = () => {
       setError('Could not save image overlay.');
       return;
     }
-
-    workspace.setObjects((prev) => [...prev, imageObject]);
   };
 
   // Image attachments share the overlay's validation and storage plumbing but
@@ -245,14 +244,14 @@ const App: React.FC = () => {
     // stable even if the upload itself fails.
     const uploads = files.map(async (file) => {
       const imageId = crypto.randomUUID();
-      const storagePath = buildObjectImageStoragePath(user.uid, id, imageId, file.name);
+      const storagePath = buildObjectImageStoragePath(user.id, id, imageId, file.name);
       const uploaded = await uploadMapImage(MAP_IMAGES_BUCKET, storagePath, file);
       const image: MapObjectImage = {
         id: imageId,
         imageUrl: uploaded.imageUrl,
         fileName: file.name,
         storagePath: uploaded.storagePath,
-        storageOwnerId: user.uid,
+        storageOwnerId: user.id,
       };
       return { file, image };
     });
@@ -280,7 +279,7 @@ const App: React.FC = () => {
       setError(`Could not upload: ${failedNames.join(', ')}.`);
     }
 
-    // One Firestore write for the whole batch. patchObject merges into the
+    // One database write for the whole batch. patchObject merges into the
     // freshly stored object, so concurrent panel edits survive.
     const target = workspace.objects.find((o) => o.id === id);
     workspace.patchObject(id, {
@@ -300,7 +299,7 @@ const App: React.FC = () => {
 
     // Best-effort cleanup of the removed file, only when the current user
     // owns it (imported attachments from another owner are never deleted).
-    if (user && image.storageOwnerId === user.uid && image.storagePath) {
+    if (user && image.storageOwnerId === user.id && image.storagePath) {
       try {
         await deleteMapImage(MAP_IMAGES_BUCKET, image.storagePath);
       } catch (err) {
@@ -327,12 +326,12 @@ const App: React.FC = () => {
         onImageFileSelected={handleImageFileSelected}
       />
 
-      {imageError && (
+      {appError && (
         <div
           role="alert"
           className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[1200] bg-destructive/90 text-destructive-foreground text-sm px-4 py-2 rounded-md shadow-lg"
         >
-          {imageError}
+          {appError}
         </div>
       )}
 

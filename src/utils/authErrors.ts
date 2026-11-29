@@ -1,47 +1,49 @@
-/** Minimal structural shape of a Firebase auth error we care about. */
-export interface AuthErrorLike {
-  code?: string;
-  message?: string;
+/** Supabase Auth error message formatting.
+ * Maps Supabase JavaScript errors to user-friendly messages.
+ */
+
+/** Extract a user-friendly message from a Supabase Auth error. */
+export function formatSupabaseError(error: unknown): string {
+  const err = error as { message?: string; status?: number; code?: string };
+
+  if (!err) return "An unexpected error occurred.";
+
+  const msg = (err.message ?? "").toLowerCase();
+
+  // Authentication/credential errors
+  if (msg.includes("invalid login credentials") || msg.includes("wrong password")) {
+    return "Invalid email or password. Please try again.";
+  }
+
+  if (msg.includes("email not confirmed") || msg.includes("email unverified")) {
+    return "Please confirm your email address before signing in.";
+  }
+
+  if (msg.includes("too many requests") || msg.includes("rate limit")) {
+    return "Too many attempts. Please wait a moment and try again.";
+  }
+
+  if (msg.includes("user already registered") || msg.includes("email already")) {
+    return "An account with that email already exists. Try signing in instead.";
+  }
+
+  if (msg.includes("weak password")) {
+    return "Password should be at least 6 characters.";
+  }
+
+  if (msg.includes("email is invalid")) {
+    return "Please enter a valid email address.";
+  }
+
+  // Account management errors
+  if (msg.includes("user not found")) {
+    return "No account found with that email address.";
+  }
+
+  // General fallback with the raw message
+  if (err.message) {
+    return err.message;
+  }
+
+  return "An authentication error occurred. Please try again.";
 }
-
-/**
- * Messages for error codes that have a single fixed, user-friendly wording.
- * Keyed by Firebase auth error code.
- */
-const AUTH_ERROR_MESSAGES: Record<string, string> = {
-  "auth/api-key-not-valid":
-    "Invalid API Key. Please ensure you have replaced the placeholder config in utils/firebase.ts with your own project keys.",
-  "auth/email-already-in-use":
-    "This email is already registered. Please sign in instead.",
-  "auth/weak-password": "Password should be at least 6 characters.",
-  "auth/invalid-email": "Invalid email format.",
-  "auth/too-many-requests":
-    "Too many failed attempts. Please try again later.",
-};
-
-/**
- * Convert a Firebase auth error into a user-facing message.
- * Falls back to the error's own message for unknown codes.
- */
-export const formatFirebaseError = (error: AuthErrorLike): string => {
-  const { code: errorCode, message: errorMessage = "" } = error;
-
-  if (
-    errorCode === "auth/unauthorized-domain" ||
-    errorMessage.includes("unauthorized-domain")
-  ) {
-    const displayDomain =
-      window.location.hostname || window.location.host || "your-current-domain";
-    return `Domain Not Authorized\n\nFirebase blocked the sign-in attempt from: "${displayDomain}"\nTo fix this:\n1. Go to Firebase Console > Authentication > Settings > Authorized Domains\n2. Click "Add Domain"\n3. Enter: ${displayDomain}`;
-  }
-
-  if (
-    errorCode === "auth/invalid-credential" ||
-    errorCode === "auth/user-not-found" ||
-    errorCode === "auth/wrong-password"
-  ) {
-    return "Invalid email or password.";
-  }
-
-  return AUTH_ERROR_MESSAGES[errorCode ?? ""] ?? errorMessage;
-};
